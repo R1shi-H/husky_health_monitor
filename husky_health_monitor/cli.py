@@ -23,6 +23,7 @@ ICONS = {'ok': '✓', 'idle': '○', 'waiting': '…', 'warn': '⚠', 'error': '
 COLORS = {'ok': '\033[32m', 'idle': '\033[2m', 'waiting': '\033[2m', 'warn': '\033[33m',
           'error': '\033[31m'}
 BOLD, DIM, RESET = '\033[1m', '\033[2m', '\033[0m'
+MODE_COLORS = {'slate': '', 'blue': '\033[34m', 'violet': '\033[35m', 'teal': '\033[36m'}
 EXIT_CODES = {'ok': 0, 'idle': 0, 'waiting': 0, 'warn': 1, 'error': 2}
 GAP = 4          # spaces between columns
 MIN_COLUMN = 48  # narrowest column; a terminal fits as many as it can, up to MAX_COLUMNS
@@ -96,8 +97,14 @@ def render(snap, color=True, details=False, width=None):
              paint(COLORS[level] + BOLD, f'{ICONS[level]} {overall["label"]}') +
              paint(DIM, f'  {counts["ok"] + counts["idle"]} healthy · {counts["warn"]} warning · '
                         f'{counts["error"]} error · {snap["graph"]["nodes"]} nodes / '
-                        f'{snap["graph"]["topics"]} topics'),
-             '']
+                        f'{snap["graph"]["topics"]} topics')]
+    mode = snap.get('mode')
+    if mode:
+        since = time.strftime('%H:%M', time.localtime(mode['since'])) if mode.get('since') else ''
+        lines.append(paint(BOLD, 'MODE ') +
+                     paint(MODE_COLORS.get(mode.get('color'), '') + BOLD, mode['name'].upper()) +
+                     (paint(DIM, f'  since {since}') if since else ''))
+    lines.append('')
     return '\n'.join(lines + body)
 
 

@@ -40,7 +40,10 @@ at about 100 characters, three in a wide one like a maximized robot terminal. Ad
 groups the same checks into cards: Power & Safety, Drive System, Positioning,
 Perception, Operator Control, Mission Services, Network, and ROS & Diagnostics, with the
 onboard computer's CPU, memory, disk and temperature as tiles at the top and the
-overall status as a badge next to the title.
+overall status as a badge next to the title. Beside it, a colored label shows the
+robot's **current mode** (Manual, Target tracking, GPS navigation; see
+[Current mode](#current-mode)). The browser tab reads like `Husky A300 · Error · Manual`,
+and its icon is colored by the overall status.
 
 ## Run it on the Husky
 
@@ -224,7 +227,8 @@ in a third terminal. Stop both with Ctrl-C. To talk to the Husky again, open a n
 Available faults: `low_battery`, `estop`, `gps_1` (stops), `no_fix` (GPS 0),
 `rtk_float` (GPS 1), `slow_imu`, `imu_zeros`, `imu_frozen`, `ins_zeros` (orientation not
 initialized), `ins_frozen`, `rear_camera`, `ps4` (onboard controller not connected),
-`joystick` (GCS PS5 disconnected), `diagnostics`. On a laptop the
+`joystick` (GCS PS5 disconnected), `diagnostics`, and the modes `tracking` (target
+tracking on) and `gps_nav` (driving to a waypoint). On a laptop the
 Clearpath-specific checks (MCU, motors) still work, because the mock publishes standard
 stand-in message types.
 
@@ -289,6 +293,44 @@ that are only published on change (e-stop, target tracking) have no `expected_hz
 never marked stale. Topics published once and kept (latched, like `robot_description`)
 are detected automatically; a transient-local topic that keeps streaming, like
 `platform/odom`, is still rate-checked.
+
+### Current mode
+
+The `mode` section of the config names the robot's current driving mode for the label at
+the top of the dashboard and the terminal. It never affects the health status. Rules
+are tried in order, and the first one whose topic field equals its value names the mode.
+If none match, the mode is the default:
+
+```yaml
+mode:
+  default: {name: Manual, color: slate}
+  rules:
+    - name: GPS navigation
+      topic: gps_nav/status         # JSON in a String
+      json_key: state
+      equals: [INIT_HEADING, ROTATING, DRIVING]
+      color: blue
+    - name: Target tracking
+      topic: object_tracking/enabled
+      equals: true
+      color: violet
+```
+
+`field` defaults to `data` (a `std_msgs` value). `equals` can be true/false, a number, a
+string (case is ignored) or a list of these, so a single mode topic works too, e.g.
+`equals: [GPS_NAVIGATION]`. For a String that carries JSON, like `gps_nav/status`, set
+`json_key` to the key to read (e.g. `state`). With `timeout_s`, a rule whose topic goes
+quiet stops matching. Colors: `slate`, `blue`, `violet`, `teal`. Mode changes are listed under
+Recent status changes and published on `health_monitor/status` as
+`health_monitor: mode`.
+
+On a300_00095, **GPS navigation** comes from `gps_navigator`'s `gps_nav/status` (JSON):
+its active states `INIT_HEADING`, `ROTATING` and `DRIVING` read GPS navigation, and
+`PAUSED` reads **GPS nav paused**, since a paused goal can resume on its own. `IDLE`,
+`ARRIVED` and `FAILED` fall through to Manual. **Target tracking** comes from
+`object_tracking/enabled`. GPS navigation is listed first, so it wins when both are on.
+`gps_nav/status` doesn't keep its last value, so right after the monitor starts the label
+reads Manual until the navigator's next status message (it publishes on a timer).
 
 Example: watching the MCU temperature once you know its field name (check with
 `ros2 topic echo --once /a300_00095/platform/mcu/status/temperature`):

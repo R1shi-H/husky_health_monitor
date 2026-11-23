@@ -27,6 +27,34 @@ history:
   log_period_s: 10        # full snapshot to the log this often (0 = status changes only)
   keep_days: 7
 
+# The current driving mode, shown as a colored label at the top of the dashboard and the
+# terminal (it never affects the health status). Rules are tried in order: the first whose
+# topic field equals its value names the mode; if none does, it's the default. equals can be
+# true/false, a number, a string (case doesn't matter) or a list of any of these.
+# Colors: slate, blue, violet, teal.
+mode:
+  default: {name: Manual, color: slate}
+  rules:
+    # gps_navigator publishes JSON on gps_nav/status. Its states (gps_nav_pkg controller.py):
+    # IDLE, INIT_HEADING, ROTATING, DRIVING, ARRIVED, PAUSED, FAILED; ACTIVE is the middle
+    # three. Listed first, so GPS navigation wins if target tracking is on too.
+    - name: GPS navigation
+      topic: gps_nav/status
+      json_key: state
+      equals: [INIT_HEADING, ROTATING, DRIVING]
+      color: blue
+    # A paused goal can resume on its own, so it gets its own label
+    - name: GPS nav paused
+      topic: gps_nav/status
+      json_key: state
+      equals: PAUSED
+      color: teal
+    - name: Target tracking
+      topic: object_tracking/enabled
+      field: data
+      equals: true
+      color: violet
+
 groups:
   # Groups are ordered by how much the operator cares: can it drive safely, does it know
   # where it is, can it see, can we control it, is the mission software up, can we reach it.
@@ -186,6 +214,11 @@ groups:
       - name: Velocity mux
         type: systemd
         unit: mors@velocity_mux.service
+      # Camera joystick mux, once it's set up; check the unit name with
+      # `systemctl list-units 'mors@*'`
+      # - name: Camera mux
+      #   type: systemd
+      #   unit: mors@camera_mux.service
 
   - name: Mission Services
     checks:

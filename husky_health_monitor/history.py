@@ -54,6 +54,14 @@ class History:
             self.events.append(event)
         self._write({'kind': 'event', **event})
 
+    def mode_event(self, t, old, new, detail=''):
+        """The robot switched driving mode, e.g. Manual to GPS navigation."""
+        event = {'t': round(t, 3), 'id': 'mode', 'group': 'Mode', 'name': 'Current mode',
+                 'mode': True, 'from': old, 'to': new, 'value': new, 'detail': detail}
+        with self._lock:
+            self.events.append(event)
+        self._write({'kind': 'event', **event})
+
     def recent_events(self, limit=50):
         with self._lock:
             return list(self.events)[-limit:]

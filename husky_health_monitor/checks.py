@@ -8,6 +8,7 @@ system stats, then calls evaluate() once per update cycle.
 from __future__ import annotations
 
 import fnmatch
+import json
 import math
 import re
 from collections import deque
@@ -1038,6 +1039,106 @@ def _since(props):
     # ActiveEnterTimestamp looks like 'Mon 2026-11-02 16:43:05 EST'
     parts = props.get('ActiveEnterTimestamp', '').split()
     return f'since {parts[1]} {parts[2][:5]}' if len(parts) >= 3 else ''
+
+
+MODE_COLORS = ('slate', 'blue', 'violet', 'teal')  # kept apart from the health colors
+
+
+def _mode_color(spec, default):
+    color = spec.get('color', default)
+    if color not in MODE_COLORS:
+        raise ConfigError(f'mode color must be one of {", ".join(MODE_COLORS)}, got {color!r}')
+    return color
+
+
+def _same(value, want):
+    if isinstance(value, (bytes, bytearray)):
+        value = _as_int(value)
+    if isinstance(value, str) and isinstance(want, str):
+        return value.strip().lower() == want.strip().lower()
+    return value == want
+
+
+class ModeRule(TopicCheck):
+    """One way the robot can be driving, e.g. target tracking: active while a field on a topic
+    holds a given value. Not a health check; ModeIndicator names the mode from these."""
+
+    kind = 'mode'
+    needs_message = True
+    metric_is_rate = False
+
+    def __init__(self, spec, group, namespace):
+        super().__init__(spec, group, namespace)
+        self.field = spec.get('field', 'data')
+        # For a String carrying JSON (e.g. gps_nav/status): the key to read, dotted if nested
+        self.json_key = spec.get('json_key')
+        equals = spec.get('equals', True)
+        self.equals = equals if isinstance(equals, list) else [equals]
+        self.color = _mode_color(spec, 'blue')
+
+    def active(self, now):
+        """(active, value). Without data, or with stale data when timeout_s is set, the rule
+        isn't active."""
+        if self.last_msg is None:
+            return False, None
+        age = self.tracker.age(now)
+        if self.timeout_s and age is not None and age > self.timeout_s:
+            return False, None
+        try:
+            value = get_field(self.last_msg, self.field)
+            if self.json_key:
+                value = get_field(json.loads(value), self.json_key)
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+            return False, None
+        return any(_same(value, want) for want in self.equals), value
+
+
+class ModeIndicator:
+    """The robot's current driving mode, shown at the top of the dashboard and the terminal:
+    the first active rule names it, otherwise it's the default (e.g. Manual)."""
+
+    def __init__(self, spec, namespace):
+        default = spec.get('default', 'Manual')
+        if isinstance(default, str):
+            default = {'name': default}
+        self.default_name = str(default.get('name', 'Manual'))
+        self.default_color = _mode_color(default, 'slate')
+        self.rules = []
+        for rule in spec.get('rules') or []:
+            if not rule.get('name'):
+                raise ConfigError('every mode rule needs a name')
+            self.rules.append(ModeRule(rule, 'Mode', namespace))
+        self.name = None
+        self.since = None
+
+    def current(self, now, wall):
+        """(mode, previous): the mode as a dict for the snapshot, and the previous mode's name
+        if it just changed (None otherwise, including the first call)."""
+        mode = None
+        for rule in self.rules:
+            active, value = rule.active(now)
+            if active:
+                shown = _as_int(value) if isinstance(value, (bytes, bytearray)) else value
+                field = f'{rule.field}.{rule.json_key}' if rule.json_key else rule.field
+                mode = {'name': rule.name, 'color': rule.color,
+                        'detail': f'{rule.topic} {field} = {shown}'}
+                break
+        if mode is None:
+            waiting = [r.name for r in self.rules if r.last_msg is None]
+            detail = 'no other mode is active'
+            if waiting:
+                detail += f'; no data yet for {", ".join(waiting)}'
+            mode = {'name': self.default_name, 'color': self.default_color, 'detail': detail}
+        previous = None
+        if mode['name'] != self.name:
+            previous, self.name, self.since = self.name, mode['name'], wall
+        return {**mode, 'since': self.since}, previous
+
+
+def build_mode(config, namespace):
+    """The 'mode' section of the config as a ModeIndicator, or None if there isn't one."""
+    spec = config.get('mode')
+    return ModeIndicator(spec, namespace) if spec else None
 
 
 CHECK_TYPES = {cls.kind: cls for cls in (

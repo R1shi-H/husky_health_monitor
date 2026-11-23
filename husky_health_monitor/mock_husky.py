@@ -14,6 +14,7 @@ the monitor show them as active, and HUSKY_HEALTH_FAILED_SERVICES fails chosen o
 """
 
 import argparse
+import json
 import math
 import os
 import random
@@ -28,7 +29,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import (BatteryState, CompressedImage, Imu, JointState, Joy, NavSatFix,
                              NavSatStatus, PointCloud2, PointField)
-from std_msgs.msg import Bool, Header
+from std_msgs.msg import Bool, Header, String
 from tf2_msgs.msg import TFMessage
 
 FAULTS = {
@@ -46,6 +47,8 @@ FAULTS = {
     'joystick': 'GCS PS5 controller disconnected',
     'ps4': 'onboard PS4 controller not connected',
     'diagnostics': 'Clearpath diagnostics report a motor warning',
+    'tracking': 'target tracking switched on (mode: Target tracking)',
+    'gps_nav': 'GPS navigation driving to a waypoint (mode: GPS navigation)',
 }
 
 
@@ -90,7 +93,9 @@ class MockHusky(Node):
         self.stream('operators/steamdeck_1/joy', Joy, 20, self.joy)
 
         self.create_publisher(Header, 'autonomy/status', 1)  # advertised, nothing published
-        self.stream('object_tracking/enabled', Bool, 1, lambda: Bool(data=True))
+        self.stream('object_tracking/enabled', Bool, 1, lambda: Bool(data='tracking' in faults))
+        # gps_navigator's status: JSON in a String, published on a timer
+        self.stream('gps_nav/status', String, 1, self.gps_nav_status)
 
     def stream(self, topic, msg_type, hz, make, when=None, qos=10):
         pub = self.create_publisher(msg_type, topic, qos)
@@ -168,6 +173,12 @@ class MockHusky(Node):
             msg.linear_acceleration.z = 9.81 + random.uniform(-0.05, 0.05)
             msg.angular_velocity.z = random.uniform(-0.002, 0.002)
         return msg
+
+    def gps_nav_status(self):
+        driving = 'gps_nav' in self.faults
+        return String(data=json.dumps({
+            'state': 'DRIVING' if driving else 'IDLE',
+            'message': 'driving to goal' if driving else 'waiting for goal'}))
 
     def cloud(self):
         fields = [PointField(name=n, offset=4 * i, datatype=PointField.FLOAT32, count=1)

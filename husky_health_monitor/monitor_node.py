@@ -22,7 +22,8 @@ from rosidl_runtime_py.utilities import get_message
 
 from .checks import (ERROR, IDLE, OK, OVERALL_LABEL, SEVERITY, WAITING, WARN, ConfigError,
                      Context, GraphInfo, PingCheck, Result, SystemCheck, SystemdCheck,
-                     TopicCheck, TopicGraphCheck, build_groups, effective_level, overall_level)
+                     TopicCheck, TopicGraphCheck, build_groups, build_mode, effective_level,
+                     overall_level)
 from .history import History
 from .probes import SIMULATE_ENV, ping, ping_target, systemd_state
 from .system_stats import SystemSampler
@@ -61,13 +62,14 @@ class HealthMonitor(Node):
         self.namespace = (namespace or config.get('robot_namespace') or self.get_namespace()).strip('/')
         self.groups = build_groups(config, self.namespace)
         self.checks = [check for _, checks in self.groups for check in checks]
+        self.mode = build_mode(config, self.namespace)  # the driving-mode label, if configured
         self.update_period = 1.0 / float(config.get('update_rate_hz', 1.0))
         self.grace_s = float(config.get('startup_grace_s', 8.0))
         self.executor_kind = config.get('executor', 'events')
         self.started = time.monotonic()
 
         self.topic_checks = {}
-        for check in self.checks:
+        for check in [*self.checks, *(self.mode.rules if self.mode else [])]:
             if isinstance(check, TopicCheck):
                 self.topic_checks.setdefault(check.topic, []).append(check)
         self.monitored_topics = set(self.topic_checks) | {
@@ -200,10 +202,21 @@ class HealthMonitor(Node):
         levels = {cid: effective_level(check, result) for cid, (check, result) in results.items()}
         overall = overall_level(list(levels.values()))
         self._log_transitions(wall, results, levels)
+        mode = self._update_mode(ctx, wall)
         self.history.record(wall, overall, {cid: (levels[cid], result.value, result.metric)
                                             for cid, (_, result) in results.items()}, system)
-        self._snapshot = self._build_snapshot(wall, now, overall, results, levels, system)
-        self._publish(overall, results, levels)
+        self._snapshot = self._build_snapshot(wall, now, overall, results, levels, system, mode)
+        self._publish(overall, results, levels, mode)
+
+    def _update_mode(self, ctx, wall):
+        if self.mode is None:
+            return None
+        mode, previous = self.mode.current(ctx.now, wall)
+        # Rules' first messages arrive during startup; those aren't mode changes
+        if previous and not ctx.in_grace:
+            self.history.mode_event(wall, previous, mode['name'], mode['detail'])
+            self.get_logger().info(f'mode: {previous} -> {mode["name"]} ({mode["detail"]})')
+        return mode
 
     def _log_transitions(self, wall, results, levels):
         for cid, (check, result) in results.items():
@@ -223,7 +236,7 @@ class HealthMonitor(Node):
             else:
                 self.get_logger().info(text)
 
-    def _build_snapshot(self, wall, now, overall, results, levels, system):
+    def _build_snapshot(self, wall, now, overall, results, levels, system, mode):
         counts = dict.fromkeys((OK, IDLE, WAITING, WARN, ERROR), 0)
         groups = []
         for name, checks in self.groups:
@@ -255,6 +268,7 @@ class HealthMonitor(Node):
             'time': wall,
             'update_period_s': self.update_period,
             'overall': {'level': overall, 'label': OVERALL_LABEL[overall], 'counts': counts},
+            'mode': mode,
             'groups': groups,
             'system': {k: v for k, v in system.items() if k not in ('interfaces', 'monitor')},
             'monitor': {**system.get('monitor', {}), 'uptime_s': round(now - self.started),
@@ -265,13 +279,17 @@ class HealthMonitor(Node):
             'events': self.history.recent_events(20),
         }
 
-    def _publish(self, overall, results, levels):
+    def _publish(self, overall, results, levels, mode):
         """Also publish everything as a DiagnosticArray for rqt_robot_monitor / Foxglove."""
         msg = DiagnosticArray()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.status.append(DiagnosticStatus(
             level=bytes([DIAG_LEVEL[overall]]), name='health_monitor: overall',
             message=OVERALL_LABEL[overall], hardware_id=self.namespace))
+        if mode:
+            msg.status.append(DiagnosticStatus(
+                level=bytes([0]), name='health_monitor: mode', message=mode['name'],
+                hardware_id=self.namespace, values=[KeyValue(key='detail', value=mode['detail'])]))
         for cid, (check, result) in results.items():
             values = [KeyValue(key='value', value=result.value)]
             if result.metric is not None:

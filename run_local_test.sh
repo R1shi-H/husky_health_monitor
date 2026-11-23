@@ -6,7 +6,7 @@
 #
 # Then open http://localhost:8088. Ctrl-C stops both.
 # Faults: low_battery estop gps_1 no_fix rtk_float slow_imu imu_zeros imu_frozen ins_zeros
-#         ins_frozen rear_camera joystick ps4 diagnostics
+#         ins_frozen rear_camera joystick ps4 diagnostics tracking gps_nav
 # To fail a systemd service as well:
 #   HUSKY_HEALTH_FAILED_SERVICES=mors@atak_bridge.service ~/health_ws/src/husky_health_monitor/run_local_test.sh
 

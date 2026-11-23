@@ -8,8 +8,8 @@ import yaml
 
 from husky_health_monitor import probes
 from husky_health_monitor.checks import (ERROR, IDLE, OK, WAITING, WARN, ConfigError, Context,
-                                         GraphInfo, build_groups, effective_level, get_field,
-                                         resolve_name)
+                                         GraphInfo, ModeIndicator, build_groups, build_mode,
+                                         effective_level, get_field, resolve_name)
 
 NS = 'a300_00095'
 CONFIG = Path(__file__).resolve().parent.parent / 'config' / 'a300_00095.yaml'
@@ -42,6 +42,14 @@ def test_shipped_config_builds():
     assert 'Wi-Fi' not in by_name
     assert by_name['Steam Deck 3'].topic == '/a300_00095/operators/steamdeck_3/joy'
     assert by_name['GPS navigation'].unit == 'gps-nav.service'
+    mode = build_mode(config, config['robot_namespace'])
+    assert mode.default_name == 'Manual'
+    assert [r.name for r in mode.rules] == ['GPS navigation', 'GPS nav paused', 'Target tracking']
+    gps = mode.rules[0]
+    gps.on_message(0.0, Msg(data='{"state": "ROTATING", "message": "turning to goal"}'))
+    assert mode.current(0.1, 0.0)[0]['name'] == 'GPS navigation'
+    gps.on_message(1.0, Msg(data='{"state": "IDLE", "message": "waiting for goal"}'))
+    assert mode.current(1.1, 1.0)[0]['name'] == 'Manual'  # the paused rule never got data
     assert by_name['Internet'].warn_ms == 1000  # 5G modem round trips reach 500 ms
 
 
@@ -632,3 +640,65 @@ def test_ping_gateway_reports_target_and_missing_route():
     check.record(None, '')
     gone = check.evaluate(Context(now=1))
     assert (gone.level, gone.value) == (WARN, 'NO ROUTE') and 'through br0' in gone.detail
+
+
+def test_mode_first_active_rule_wins():
+    mode = ModeIndicator({'default': {'name': 'Manual'}, 'rules': [
+        {'name': 'GPS navigation', 'topic': 'gps_nav/active', 'color': 'blue'},
+        {'name': 'Target tracking', 'topic': 'object_tracking/enabled', 'color': 'violet'},
+    ]}, NS)
+    gps, tracking = mode.rules
+    current, previous = mode.current(0.0, 100.0)
+    assert current['name'] == 'Manual' and previous is None  # first call isn't a change
+    assert 'no data yet' in current['detail']
+
+    tracking.on_message(1.0, Msg(data=True))
+    gps.on_message(1.0, Msg(data=False))
+    current, previous = mode.current(1.1, 101.0)
+    assert (current['name'], current['color'], previous) == ('Target tracking', 'violet', 'Manual')
+    assert current['since'] == 101.0
+
+    gps.on_message(2.0, Msg(data=True))  # both on: the first rule listed wins
+    current, previous = mode.current(2.1, 102.0)
+    assert (current['name'], previous) == ('GPS navigation', 'Target tracking')
+
+    current, previous = mode.current(3.0, 103.0)  # unchanged: no event, same start time
+    assert previous is None and current['since'] == 102.0
+
+
+def test_mode_rule_values():
+    mode = ModeIndicator({'rules': [
+        {'name': 'GPS navigation', 'topic': 'mode', 'equals': ['gps', 'GPS_NAVIGATION']},
+        {'name': 'Docking', 'topic': 'status', 'field': 'state', 'equals': 3, 'timeout_s': 2},
+    ]}, NS)
+    gps, docking = mode.rules
+    gps.on_message(0.0, Msg(data='gps_navigation'))  # strings ignore case
+    assert mode.current(0.1, 0.0)[0]['name'] == 'GPS navigation'
+    gps.on_message(1.0, Msg(data='MANUAL'))
+    docking.on_message(1.0, Msg(state=3))
+    assert mode.current(1.1, 1.0)[0]['name'] == 'Docking'
+    assert mode.current(5.0, 5.0)[0]['name'] == 'Manual'  # docking data went stale
+    with pytest.raises(ConfigError):
+        ModeIndicator({'rules': [{'name': 'X', 'topic': 't', 'color': 'red'}]}, NS)
+
+
+def test_cli_shows_mode():
+    from husky_health_monitor.cli import render
+    snap = snapshot()
+    assert 'MODE' not in render(snap, color=False, width=120)
+    snap['mode'] = {'name': 'GPS navigation', 'color': 'blue', 'detail': '', 'since': 0}
+    lines = render(snap, color=False, width=120).splitlines()
+    assert lines[2].startswith('MODE GPS NAVIGATION')
+
+
+def test_mode_rule_reads_json_status():
+    mode = ModeIndicator({'rules': [{'name': 'GPS navigation', 'topic': 'gps_nav/status',
+                                     'json_key': 'state', 'equals': ['NAVIGATING']}]}, NS)
+    rule = mode.rules[0]
+    rule.on_message(0.0, Msg(data='{"state": "IDLE", "distance": null}'))
+    assert mode.current(0.1, 0.0)[0]['name'] == 'Manual'
+    rule.on_message(1.0, Msg(data='{"state": "navigating", "distance": 42.0}'))
+    current = mode.current(1.1, 1.0)[0]
+    assert current['name'] == 'GPS navigation' and 'data.state = navigating' in current['detail']
+    rule.on_message(2.0, Msg(data='not json'))  # a bad message just doesn't match
+    assert mode.current(2.1, 2.0)[0]['name'] == 'Manual'

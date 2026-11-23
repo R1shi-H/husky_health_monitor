@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Husky Health</title>
+<title>Husky A300 health</title>
+<link rel="icon" id="favicon" href="data:,">
 <script>
   try { const t = localStorage.getItem('hh-theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
 </script>
@@ -28,6 +29,12 @@
     --tint-warn: rgba(250, 178, 25, 0.13);
     --tint-error: rgba(208, 59, 59, 0.08);
     --hover: rgba(11, 11, 11, 0.04);
+    /* driving modes: filled with white text in both themes, and kept apart from the
+       green / yellow / red health colors */
+    --mode-slate: #4b5563;
+    --mode-blue: #2a6fd0;
+    --mode-violet: #7446c9;
+    --mode-teal: #0f7a7a;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
@@ -110,6 +117,14 @@
   /* overall status, next to the title */
   .overall-badge { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 650; padding: 2px 10px 2px 4px; border: 1px solid var(--border); border-radius: 999px; }
   .swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+
+  /* current driving mode, next to the status */
+  .mode-pill { display: inline-flex; align-items: baseline; gap: 6px; font-size: 13px; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; color: #fff; padding: 3px 11px; border-radius: 999px; background: var(--mode-slate); }
+  .mode-pill .mode-key { font-weight: 500; opacity: 0.8; }
+  .mode-pill.slate { background: var(--mode-slate); }
+  .mode-pill.blue { background: var(--mode-blue); }
+  .mode-pill.violet { background: var(--mode-violet); }
+  .mode-pill.teal { background: var(--mode-teal); }
 
   /* tiles */
   .tiles { display: grid; gap: 16px; margin-bottom: 16px; }
@@ -197,6 +212,7 @@
     <div class="title">
       <h1>Husky A300 health</h1>
       <span class="overall-badge" id="overall"><span class="ico sm waiting">…</span><span id="overall-label">Starting</span></span>
+      <span class="mode-pill" id="mode" hidden><span class="mode-key">Mode</span><span id="mode-name"></span></span>
       <span class="robot" id="robot">Connecting…</span>
     </div>
     <div class="top-right">
@@ -478,6 +494,7 @@ function render() {
   if (!snap) return;
   $('#robot').textContent = `${snap.robot} on ${snap.hostname || '?'}`;
   renderOverall(snap);
+  renderMode(snap);
   renderTiles(snap);
   renderGroups(snap);
   renderEvents(snap);
@@ -496,7 +513,28 @@ function renderOverall(snap) {
   badge.firstElementChild.outerHTML = ico(o.level, 'sm');
   $('#overall-label').textContent = o.label;
   badge.title = parts.join(' · ');
-  document.title = `${o.level === 'ok' ? '✓' : o.level === 'error' ? '✕' : o.level === 'warn' ? '!' : '…'} Husky ${o.label.toLowerCase()}`;
+  // e.g. "Husky A300 · Error · GPS navigation"; the tab icon carries the status color
+  const status = o.label.charAt(0) + o.label.slice(1).toLowerCase();
+  document.title = ['Husky A300', status, snap.mode && snap.mode.name].filter(Boolean).join(' · ');
+  setFavicon(o.level);
+}
+
+const FAVICON_COLORS = { ok: '#0ca30c', idle: '#0ca30c', warn: '#fab219', error: '#d03b3b', waiting: '#898781' };
+function setFavicon(level) {
+  const color = FAVICON_COLORS[level] || FAVICON_COLORS.waiting;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="${color}"/></svg>`;
+  const href = 'data:image/svg+xml,' + encodeURIComponent(svg);
+  const link = $('#favicon');
+  if (link.getAttribute('href') !== href) link.setAttribute('href', href);
+}
+
+function renderMode(snap) {
+  const m = snap.mode, pill = $('#mode');
+  pill.hidden = !m;
+  if (!m) return;
+  pill.className = `mode-pill ${m.color || 'slate'}`;
+  $('#mode-name').textContent = m.name;
+  pill.title = `${m.detail}${m.since ? ' · since ' + fmtTime(m.since) : ''}`;
 }
 
 function renderTiles(snap) {
@@ -670,7 +708,11 @@ function renderEvents(snap) {
   const events = (snap.events || []).slice().reverse();
   $('#events-empty').hidden = events.length > 0;
   $('#events').closest('table').hidden = events.length === 0;
-  $('#events').innerHTML = events.map(e => `
+  $('#events').innerHTML = events.map(e => e.mode ? `
+    <tr><td class="time">${esc(fmtTime(e.t))}</td>
+      <td>Mode</td>
+      <td><span class="change">${esc(e.from)} → <b>${esc(e.to)}</b></span></td>
+      <td>${esc(e.detail || '')}</td></tr>` : `
     <tr><td class="time">${esc(fmtTime(e.t))}</td>
       <td>${esc(e.group)} › ${esc(e.name)}</td>
       <td><span class="change">${ico(e.from, 'sm')}→${ico(e.to, 'sm')} ${esc(LEVEL_TEXT[e.to])}</span></td>
