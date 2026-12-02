@@ -242,8 +242,6 @@ The README's Troubleshooting section has more.
 
 ## Handoff notes
 
-Open items as of the end of the internship:
-
 - **Camera mux:** commented-out placeholder; needs the real unit name.
 - **Mode priority:** GPS navigation wins over target tracking when both are on; confirm
   that's what the team wants.
