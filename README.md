@@ -15,6 +15,9 @@ systemd units), the network, ROS itself and the onboard computer. It reports eac
 Every check is defined in a YAML file, so adding a sensor or node means adding a few
 lines of config, not code.
 
+To change or extend it, see **[MAINTAINING.md](MAINTAINING.md)**: how it fits together
+and step-by-step recipes for the usual changes.
+
 ```
 HUSKY A300 HEALTH  a300_00095 on cpr-a300-00095 · 16:32:58
 ⚠ WARNING  34 healthy · 2 warning · 0 error · 101 nodes / 350 topics
